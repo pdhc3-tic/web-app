@@ -48,11 +48,11 @@ AMBITO_CHOICES = [
 ]
 
 STATUS_CHOICES = [
-    ("planejado", "Planejado"),
-    ("agendado", "Agendado"),
+    ("planejado", "Planejada"),
+    ("agendado", "Agendada"),
     ("em_andamento", "Em andamento"),
-    ("concluido", "Concluído"),
-    ("concluido_sem_evidencia", "Concluído sem evidência"),
+    ("concluido", "Concluída"),
+    ("concluido_sem_evidencia", "Concluída sem evidência"),
     ("adiada", "Adiada"),
     ("nao_realizada", "Não realizada"),
     ("cancelada", "Cancelada"),

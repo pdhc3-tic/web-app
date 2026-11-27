@@ -255,6 +255,67 @@ def test_alertas_do_adt_cobrem_todos_os_territorios_do_perfil(
     assert len(alertas) == 2
 
 
+# --- orçamento lançado no escopo ---------------------------------------------
+
+def test_sem_orcamento_lancado_conta_zero(auth_client_ugp, activity_rn):
+    payload = auth_client_ugp.get(URL).json()
+
+    assert payload["rubricas_com_orcamento"] == 0
+    assert payload["alertas_saldo"] == []
+
+
+def test_conta_as_rubricas_com_aprovado_mesmo_na_faixa_verde(auth_client_ugp, activity_rn, rubrica_diarias):
+    from apps.sgp.tests.factories import BudgetRubricaFactory
+
+    _alocacao_nacional(activity_rn, rubrica_diarias, alocado=1_000, comprometido=100)
+    _alocacao_nacional(activity_rn, BudgetRubricaFactory(slug="passagens", nome="Passagens"), alocado=500, comprometido=0)
+    _alocacao_nacional(activity_rn, BudgetRubricaFactory(slug="material", nome="Material"), alocado=0, comprometido=0)
+
+    payload = auth_client_ugp.get(URL).json()
+
+    assert payload["rubricas_com_orcamento"] == 2
+    assert payload["alertas_saldo"] == []
+
+
+def test_articulador_conta_so_os_pools_dos_estados_dele(
+    api_client, activity_rn, rubrica_diarias, municipio_rn, municipio_ce, territory_rn, territory_ce,
+):
+    from apps.core.tests.factories import RoleFactory, StateFactory, UserFactory
+
+    role = RoleFactory(slug="articulador-estadual", nome="Articulador Estadual")
+    articulador = UserFactory(
+        email="articulador.rn.ce@test.com", nome="Articulador RN/CE",
+        profiles=[(role, territory_rn), (role, territory_ce)],
+    )
+    for estado in (municipio_rn.state, municipio_ce.state, StateFactory(sigla="PE", nome="Pernambuco")):
+        BudgetPoolFactory(
+            rubrica=rubrica_diarias, nivel=BudgetPool.Nivel.ESTADUAL,
+            estado=estado, territorio=None, valor_alocado=1_000, valor_comprometido=0,
+        )
+    _alocacao_nacional(activity_rn, rubrica_diarias, alocado=5_000, comprometido=0)
+    api_client.force_authenticate(user=articulador)
+
+    assert api_client.get(URL).json()["rubricas_com_orcamento"] == 2
+
+
+def test_adt_conta_os_territorios_do_perfil(api_client, activity_rn, rubrica_diarias, territory_rn, territory_ce):
+    from apps.core.tests.factories import RoleFactory, TerritoryFactory, UserFactory
+
+    role = RoleFactory(slug="adt-acr", nome="ADT / ACR")
+    adt = UserFactory(
+        email="adt.rn.ce@test.com", nome="ADT RN/CE", profiles=[(role, territory_rn), (role, territory_ce)],
+    )
+    BudgetPoolFactory(rubrica=rubrica_diarias, territorio=territory_rn, valor_alocado=1_000)
+    BudgetPoolFactory(rubrica=rubrica_diarias, territorio=territory_ce, valor_alocado=0)
+    BudgetPoolFactory(
+        rubrica=rubrica_diarias, territorio=TerritoryFactory(nome="Território PE", estados=["PE"]),
+        valor_alocado=1_000,
+    )
+    api_client.force_authenticate(user=adt)
+
+    assert api_client.get(URL).json()["rubricas_com_orcamento"] == 1
+
+
 # --- sem movimentação --------------------------------------------------------
 
 def test_sem_movimentacao_considera_5_dias_uteis(auth_client_ugp, activity_rn, solicitante_rn):

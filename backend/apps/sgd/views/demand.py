@@ -233,7 +233,7 @@ class DemandViewSet(DemandApprovalMixin, DemandDocumentMixin, RecursoExtraMixin,
         responses={201: DemandSerializer, 400: ERRO_DE_DOMINIO},
         description=(
             "Cria a demanda em rascunho. Informe `activity_id` ou os campos `activity_*` para criar a "
-            "atividade em status Planejado junto com a demanda."
+            "atividade em status Planejada junto com a demanda."
         ),
     )
     def create(self, request):

@@ -21,6 +21,7 @@ from apps.sgd.filters import DemandFilter
 from apps.sgd.models.demand_request import DemandRequest
 from apps.sgd.services import contexto
 from apps.sgd.services import orcamento as orcamento_service
+from apps.sgd.services import remanejamento as remanejamento_service
 from apps.sgp.models import BudgetRubrica
 
 ZERO = Decimal("0")
@@ -50,7 +51,7 @@ def exigir_perfil_de_gestao(user) -> set[str]:
     return slugs
 
 
-PAPEIS_DE_USUARIO = ("solicitante", "responsavel")
+PAPEIS_DE_USUARIO = ("solicitante", "responsavel", "aprovador_remanejamento")
 
 
 def _com_o_perfil(slug: str, *, estados: set[str] | None) -> Q:
@@ -65,10 +66,15 @@ def _com_o_perfil(slug: str, *, estados: set[str] | None) -> Q:
 
 def opcoes_de_usuarios(user, papel: str) -> list[dict]:
     """Usuários para os filtros `solicitante` e `responsavel_etapa_atual` do
-    painel. O Articulador só vê os do seu estado; os perfis nacionais, todos."""
+    painel e `aprovado_por` do histórico de remanejamentos. O Articulador só vê os
+    do seu estado; os perfis nacionais, todos."""
     slugs = exigir_perfil_de_gestao(user)
     if papel not in PAPEIS_DE_USUARIO:
         raise RegraDeNegocio(f"Valor inválido. Esperado um de: {list(PAPEIS_DE_USUARIO)}.", campo="papel")
+    if papel == "aprovador_remanejamento":
+        if not slugs & PERFIS_NACIONAIS:
+            raise PermissionDenied("O histórico de remanejamentos é da coordenação.")
+        return remanejamento_service.aprovadores()
     estados = None if slugs & PERFIS_NACIONAIS else user_states(user)
 
     if papel == "solicitante":

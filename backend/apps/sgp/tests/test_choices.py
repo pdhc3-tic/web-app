@@ -151,6 +151,19 @@ class TestSGPChoicesEndpoint:
         assert response.data[chave] == esperado
         assert esperado
 
+    def test_status_da_atividade_concorda_com_atividade(self, auth_client):
+        response = auth_client.get(self.CHOICES_URL)
+        assert response.data["status_atividade"] == [
+            {"value": "planejado", "label": "Planejada"},
+            {"value": "agendado", "label": "Agendada"},
+            {"value": "em_andamento", "label": "Em andamento"},
+            {"value": "concluido", "label": "Concluída"},
+            {"value": "concluido_sem_evidencia", "label": "Concluída sem evidência"},
+            {"value": "adiada", "label": "Adiada"},
+            {"value": "nao_realizada", "label": "Não realizada"},
+            {"value": "cancelada", "label": "Cancelada"},
+        ]
+
     def test_all_choices_have_value_and_label_keys(self, auth_client):
         response = auth_client.get(self.CHOICES_URL)
         for key, items in response.data.items():

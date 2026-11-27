@@ -475,6 +475,9 @@ class BudgetTransfer(models.Model):
     valor = models.DecimalField(max_digits=14, decimal_places=2, verbose_name="Valor (R$)")
     motivo = models.TextField(verbose_name="Motivo")
     documento_url = models.URLField(max_length=1024, blank=True, default="", verbose_name="Documento de respaldo")
+    documento_key = models.CharField(
+        max_length=255, blank=True, default="", verbose_name="Documento de respaldo (key no storage)",
+    )
     saldo_origem_antes = models.DecimalField(max_digits=14, decimal_places=2, verbose_name="Saldo da origem antes")
     saldo_origem_depois = models.DecimalField(max_digits=14, decimal_places=2, verbose_name="Saldo da origem depois")
     saldo_destino_antes = models.DecimalField(max_digits=14, decimal_places=2, verbose_name="Saldo do destino antes")

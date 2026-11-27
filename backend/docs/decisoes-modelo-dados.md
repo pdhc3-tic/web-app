@@ -252,6 +252,12 @@ podem mudar por configuração.
 - **Fora de "meu saldo":** "demandas em trânsito" e "ações rápidas" do SGP §6.5. A tela compõe com `GET /sgd/demandas/`, porque o motor não importa `apps.sgd`.
 - **Templates de notificação:** o catálogo com `{{rubrica}}` e `{{saldo_disponivel}}` fica em `alertas.py`. Os templates editáveis pelo Super Admin do Core §4.2 ainda não existem.
 - **Rodada diária de `check_budget_thresholds`:** além de rodar após cada movimentação, como a Arquitetura pede, roda uma vez por dia para cobrir mudança de parâmetro e fim de período.
+- **Documento de respaldo do remanejamento:**
+  - O SGP §6.7 pede upload, então o remanejamento recebe a key do PDF enviado ao storage (`documento_key`), e não uma URL externa. O `documento_url` do modelo guarda a URL pública, como no `DemandDocument`. A listagem devolve um link de leitura de 5 minutos.
+  - O documento é opcional, porque o §6.7 só o exige quando há formalização junto ao MDA. Os remanejamentos que a demanda gera (excedente pontual e recurso extra) não têm documento.
+  - Na exportação do histórico, a coluna do documento traz o `documento_url` gravado, e não o link de leitura de 5 minutos, que venceria antes de o arquivo chegar à prestação de contas. Os documentos não definem as colunas; o nome do campo é o da entidade BudgetTransfer do SGP.
+- **Rótulos de status da atividade no feminino:** Planejada, Agendada, Em andamento, Concluída, Concluída sem evidência, Adiada, Não realizada e Cancelada, como a #480 pede, concordando com "atividade". A tabela do SGP §3.2 e o documento de UX usam Planejado, Agendado e Concluído no masculino, mas o próprio SGP usa "Agendada" na §8.1 e no RF62 e o feminino no texto corrido; com o documento dividido, vale a issue. As chaves não mudam.
+- **Filtro de responsável no histórico de remanejamentos:** lista quem já efetivou algum remanejamento, inclusive usuários inativos, para o histórico de quem saiu continuar filtrável. O período segue a data local de `criado_em`, e o território casa com a origem ou com o destino.
 
 ### Divergências do documento mantidas, para a coordenação confirmar
 

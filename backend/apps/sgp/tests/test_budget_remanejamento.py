@@ -364,3 +364,137 @@ class TestConcorrenciaRemanejamento(TransactionTestCase):
         self.pool_b.refresh_from_db()
         assert self.pool_a.valor_alocado == Decimal("1000")
         assert self.pool_b.valor_alocado == Decimal("1000")
+
+
+UPLOAD_DO_DOCUMENTO_URL = "/api/v1/sgp/orcamento/remanejamentos/documento/upload-url/"
+
+
+@pytest.fixture
+def storage_local(settings, tmp_path):
+    settings.STORAGE_BACKEND = "local"
+    settings.MEDIA_ROOT = tmp_path
+
+
+def _documento_enviado(conteudo=b"%PDF-1.4 aditivo"):
+    from apps.core.storage import get_storage
+    from apps.sgp.budget.documentos import nova_chave
+
+    key = nova_chave()
+    get_storage().save_from_bytes(key, conteudo)
+    return key
+
+
+def _remanejar(cliente, origem, destino, **extra):
+    return cliente.post(
+        REMANEJAR_URL,
+        {
+            "origem_allocation": origem.pk, "destino_allocation": destino.pk,
+            "valor": "300.00", "justificativa": "Aditivo assinado com o MDA.", **extra,
+        },
+        format="json",
+    )
+
+
+class TestPedidoDeUploadDoDocumento:
+    PDF = {"filename": "aditivo.pdf", "content_type": "application/pdf", "size": 1024}
+
+    def test_devolve_url_e_key_no_prefixo_do_remanejamento(self, auth_client, storage_local):
+        response = auth_client.post(UPLOAD_DO_DOCUMENTO_URL, self.PDF, format="json")
+
+        assert response.status_code == 200, response.data
+        assert response.data["key"].startswith("orcamento/remanejamentos/")
+        assert response.data["key"].endswith(".pdf")
+        assert response.data["url"]
+        assert response.data["expires_in"] == 300
+
+    @pytest.mark.parametrize("campo, valor", [
+        ("content_type", "image/png"),
+        ("size", 10 * 1024 * 1024 + 1),
+    ])
+    def test_recusa_o_que_nao_e_pdf_ou_passa_de_10_mb(self, auth_client, storage_local, campo, valor):
+        response = auth_client.post(UPLOAD_DO_DOCUMENTO_URL, {**self.PDF, campo: valor}, format="json")
+
+        assert response.status_code == 400
+        assert campo in response.data
+
+    @pytest.mark.parametrize("cliente", [
+        "auth_client_articulador_rn", "auth_client_adt_rn", "auth_client_fgd",
+    ])
+    def test_so_quem_remaneja_pede_o_upload(self, request, cliente, storage_local):
+        response = request.getfixturevalue(cliente).post(UPLOAD_DO_DOCUMENTO_URL, self.PDF, format="json")
+
+        assert response.status_code == 403
+
+
+class TestDocumentoDeRespaldo:
+    def test_remanejamento_com_documento_grava_a_key_e_a_url(self, auth_client_super_admin, storage_local):
+        origem, destino = dois_pools_da_mesma_rubrica()
+        key = _documento_enviado()
+
+        response = _remanejar(auth_client_super_admin, origem, destino, documento_key=key)
+
+        assert response.status_code == 201, response.data
+        registro = BudgetTransfer.objects.get()
+        assert registro.documento_key == key
+        assert registro.documento_url.endswith(key)
+
+    def test_sem_documento_continua_aceito(self, auth_client_super_admin, storage_local):
+        origem, destino = dois_pools_da_mesma_rubrica()
+
+        response = _remanejar(auth_client_super_admin, origem, destino)
+
+        assert response.status_code == 201, response.data
+        registro = BudgetTransfer.objects.get()
+        assert (registro.documento_key, registro.documento_url) == ("", "")
+
+    @pytest.mark.parametrize("key", [
+        "demandas/1/documentos/00000000-0000-0000-0000-000000000000.pdf",
+        "orcamento/remanejamentos/../ted.pdf",
+        "orcamento/remanejamentos/00000000-0000-0000-0000-000000000000.pdf",
+    ])
+    def test_key_invalida_ou_sem_upload_nao_grava_nada(self, auth_client_super_admin, storage_local, key):
+        origem, destino = dois_pools_da_mesma_rubrica()
+
+        response = _remanejar(auth_client_super_admin, origem, destino, documento_key=key)
+
+        assert response.status_code == 400
+        assert "documento_key" in response.data
+        assert not BudgetTransfer.objects.exists()
+        assert not BudgetTransaction.objects.filter(tipo=Tipo.REMANEJAMENTO).exists()
+        origem.refresh_from_db()
+        assert origem.valor_alocado == Decimal("1000")
+
+    def test_documento_acima_de_10_mb_e_recusado_e_sai_do_storage(self, auth_client_super_admin, storage_local):
+        from apps.core.storage import StorageObjectNotFound, get_storage
+
+        origem, destino = dois_pools_da_mesma_rubrica()
+        key = _documento_enviado(b"0" * (10 * 1024 * 1024 + 1))
+
+        response = _remanejar(auth_client_super_admin, origem, destino, documento_key=key)
+
+        assert response.status_code == 400
+        assert not BudgetTransfer.objects.exists()
+        with pytest.raises(StorageObjectNotFound):
+            get_storage().head_object(key)
+
+    def test_storage_fora_do_ar_responde_503(self, auth_client_super_admin, storage_local):
+        origem, destino = dois_pools_da_mesma_rubrica()
+        key = _documento_enviado()
+
+        with patch("apps.core.storage.r2.LocalStorage.head_object", side_effect=OSError("timeout")):
+            response = _remanejar(auth_client_super_admin, origem, destino, documento_key=key)
+
+        assert response.status_code == 503
+        assert not BudgetTransfer.objects.exists()
+
+
+def test_chave_com_quebra_de_linha_no_fim_e_recusada(storage_local):
+    from rest_framework.exceptions import ValidationError
+
+    from apps.sgp.budget.documentos import conferir_documento
+
+    key = _documento_enviado()
+
+    conferir_documento(key)
+    with pytest.raises(ValidationError):
+        conferir_documento(f"{key}\n")

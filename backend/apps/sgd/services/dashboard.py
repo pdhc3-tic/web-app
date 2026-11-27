@@ -101,7 +101,11 @@ def _territorios_do_adt(user) -> list[int]:
     ))
 
 
-def _linhas_orcamento_do_escopo(user) -> list[tuple[dict, str | None, int | None]]:
+# A linha do painel de orçamento, a sigla do estado e o id do território dela.
+LinhaDoEscopo = tuple[dict, str | None, int | None]
+
+
+def _linhas_orcamento_do_escopo(user) -> list[LinhaDoEscopo]:
     """Linhas por rubrica no nível do usuário, como `(linha, estado_sigla,
     territorio_id)` — o local acompanha cada linha, senão linhas iguais de
     estados/territórios diferentes ficam indistinguíveis: nacional
@@ -136,10 +140,10 @@ def _linhas_orcamento_do_escopo(user) -> list[tuple[dict, str | None, int | None
     return []
 
 
-def alertas_de_saldo(user) -> list[dict]:
+def alertas_de_saldo(linhas: list[LinhaDoEscopo]) -> list[dict]:
     """Rubricas em faixa amarela/vermelha; vermelho primeiro."""
     alertas = []
-    for linha, estado_sigla, territorio_id in _linhas_orcamento_do_escopo(user):
+    for linha, estado_sigla, territorio_id in linhas:
         if linha["semaforo"] not in {"amarelo", "vermelho"}:
             continue
         alertas.append({
@@ -212,12 +216,19 @@ def sem_movimentacao(user, base_qs, *, limite: int = LIMITE_SEM_MOVIMENTACAO) ->
     return {"total": len(paradas), "itens": paradas[:limite]}
 
 
+def rubricas_com_orcamento(linhas: list[LinhaDoEscopo]) -> int:
+    """Zero quer dizer que não há orçamento lançado no escopo, e não que tudo está abaixo da faixa amarela."""
+    return sum(1 for linha, _, _ in linhas if linha["valor_aprovado"] > 0)
+
+
 def montar_dashboard(user) -> dict:
     base_qs = _demandas_do_escopo(user)
+    linhas_orcamento = _linhas_orcamento_do_escopo(user)
     return {
         "perfis": sorted(user_role_slugs(user)),
         "fila_aguardando_acao": fila_aguardando_acao(user, base_qs),
         "contagem_por_status": contagem_por_status(user, base_qs),
-        "alertas_saldo": alertas_de_saldo(user),
+        "alertas_saldo": alertas_de_saldo(linhas_orcamento),
+        "rubricas_com_orcamento": rubricas_com_orcamento(linhas_orcamento),
         "sem_movimentacao": sem_movimentacao(user, base_qs),
     }

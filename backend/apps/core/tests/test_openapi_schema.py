@@ -319,7 +319,14 @@ def test_listagens_paginadas_do_sgd_usam_o_proprio_envelope(schema):
         assert _ref(_resposta(schema, rota)) == componente, rota
         parametros = {p["name"] for p in schema["paths"][rota]["get"]["parameters"] if p["in"] == "query"}
         assert {"limit", "offset"} <= parametros, rota
-        assert "periodo_inicio" not in parametros, rota
+        if rota.endswith("/transferencias/"):
+            # O período é filtro do próprio histórico, não o do filterset de demandas vazando.
+            assert parametros == {
+                "limit", "offset", "demanda", "escopo", "rubrica",
+                "territorio", "periodo_inicio", "periodo_fim", "aprovado_por",
+            }, rota
+        else:
+            assert "periodo_inicio" not in parametros, rota
 
 
 def test_paineis_do_sgd_documentam_os_filtros_da_listagem(schema):

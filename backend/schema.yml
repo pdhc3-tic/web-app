@@ -3454,7 +3454,7 @@ paths:
     post:
       operationId: v1_sgd_demandas_create
       description: Cria a demanda em rascunho. Informe `activity_id` ou os campos
-        `activity_*` para criar a atividade em status Planejado junto com a demanda.
+        `activity_*` para criar a atividade em status Planejada junto com a demanda.
       tags:
       - v1
       requestBody:
@@ -4645,6 +4645,7 @@ paths:
         schema:
           type: string
           enum:
+          - aprovador_remanejamento
           - responsavel
           - solicitante
         required: true
@@ -5178,9 +5179,15 @@ paths:
     get:
       operationId: v1_sgd_remanejamentos_transferencias_list
       description: |-
-        Remanejamentos efetivados: o excedente autorizado na demanda (`pontual`) e o
-        que cobriu o pool na decisão de recurso extra (`elevacao_limite`).
+        Remanejamentos efetivados: o excedente autorizado na demanda (`pontual`), o
+        que cobriu o pool na decisão de recurso extra (`elevacao_limite`) e o feito
+        direto pela coordenação (escopo em branco).
       parameters:
+      - in: query
+        name: aprovado_por
+        schema:
+          type: integer
+        description: Id de quem efetivou.
       - in: query
         name: demanda
         schema:
@@ -5188,10 +5195,14 @@ paths:
       - in: query
         name: escopo
         schema:
-          type: string
           enum:
           - elevacao_limite
           - pontual
+          type: string
+          minLength: 1
+        description: |-
+          * `elevacao_limite` - elevacao_limite
+          * `pontual` - pontual
       - name: limit
         required: false
         in: query
@@ -5205,10 +5216,29 @@ paths:
         schema:
           type: integer
       - in: query
+        name: periodo_fim
+        schema:
+          type: string
+          format: date
+        description: Efetivados até esta data, inclusive.
+      - in: query
+        name: periodo_inicio
+        schema:
+          type: string
+          format: date
+        description: Efetivados a partir desta data.
+      - in: query
         name: rubrica
         schema:
           type: string
+          minLength: 1
+          pattern: ^[-a-zA-Z0-9_]+$
         description: Slug da rubrica.
+      - in: query
+        name: territorio
+        schema:
+          type: integer
+        description: Id do território da origem ou do destino.
       tags:
       - v1
       security:
@@ -5220,6 +5250,102 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedBudgetTransferList'
           description: ''
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: 'Erro de validação ou de domínio (`BUSINESS_RULE`, `INVALID_TRANSITION`,
+            `JUSTIFICATION_REQUIRED`), no formato `{campo: [mensagem], code}` ou `{code,
+            detail}`.'
+  /api/v1/sgd/remanejamentos/transferencias/exportar/:
+    get:
+      operationId: v1_sgd_remanejamentos_transferencias_exportar_retrieve
+      description: O histórico de remanejamentos com os filtros da listagem, para
+        a prestação de contas.
+      parameters:
+      - in: query
+        name: aprovado_por
+        schema:
+          type: integer
+        description: Id de quem efetivou.
+      - in: query
+        name: demanda
+        schema:
+          type: integer
+      - in: query
+        name: escopo
+        schema:
+          enum:
+          - elevacao_limite
+          - pontual
+          type: string
+          minLength: 1
+        description: |-
+          * `elevacao_limite` - elevacao_limite
+          * `pontual` - pontual
+      - in: query
+        name: formato
+        schema:
+          enum:
+          - csv
+          - xlsx
+          type: string
+          default: csv
+          minLength: 1
+        description: |-
+          * `csv` - csv
+          * `xlsx` - xlsx
+      - in: query
+        name: periodo_fim
+        schema:
+          type: string
+          format: date
+        description: Efetivados até esta data, inclusive.
+      - in: query
+        name: periodo_inicio
+        schema:
+          type: string
+          format: date
+        description: Efetivados a partir desta data.
+      - in: query
+        name: rubrica
+        schema:
+          type: string
+          minLength: 1
+          pattern: ^[-a-zA-Z0-9_]+$
+        description: Slug da rubrica.
+      - in: query
+        name: territorio
+        schema:
+          type: integer
+        description: Id do território da origem ou do destino.
+      tags:
+      - v1
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+          description: Arquivo CSV.
+        '400':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: 'Erro de validação ou de domínio (`BUSINESS_RULE`, `INVALID_TRANSITION`,
+            `JUSTIFICATION_REQUIRED`), no formato `{campo: [mensagem], code}` ou `{code,
+            detail}`.'
   /api/v1/sgd/saldo/:
     get:
       operationId: v1_sgd_saldo_retrieve
@@ -5387,11 +5513,11 @@ paths:
         description: |-
           Status
 
-          * `planejado` - Planejado
-          * `agendado` - Agendado
+          * `planejado` - Planejada
+          * `agendado` - Agendada
           * `em_andamento` - Em andamento
-          * `concluido` - Concluído
-          * `concluido_sem_evidencia` - Concluído sem evidência
+          * `concluido` - Concluída
+          * `concluido_sem_evidencia` - Concluída sem evidência
           * `adiada` - Adiada
           * `nao_realizada` - Não realizada
           * `cancelada` - Cancelada
@@ -6018,13 +6144,30 @@ paths:
         (data_inicio, data_fim) intersecciona com o período solicitado.
         Máximo de 90 dias entre inicio e fim (retorna 400 se excedido).
 
-        Filtros opcionais via querystring:
-            tecnico_id, projeto, acao, tipo_atividade, status
+        Aceita os mesmos filtros da listagem (`ActivityFilter`).
       parameters:
       - in: query
         name: acao
         schema:
-          type: integer
+          type: number
+        description: Ação
+      - in: query
+        name: atrasada
+        schema:
+          type: boolean
+        description: Atrasada
+      - in: query
+        name: data_inicio_after
+        schema:
+          type: string
+          format: date
+        description: Data Início (após)
+      - in: query
+        name: data_inicio_before
+        schema:
+          type: string
+          format: date
+        description: Data Início (antes)
       - in: query
         name: fim
         schema:
@@ -6033,36 +6176,104 @@ paths:
         description: Até 90 dias após `inicio`.
         required: true
       - in: query
+        name: google_calendar_sync_status
+        schema:
+          type: string
+          title: Status de Sync Google Calendar
+          enum:
+          - erro
+          - ok
+          - pendente
+        description: |-
+          Sincronização com o Google Calendar
+
+          * `pendente` - Pendente
+          * `ok` - OK
+          * `erro` - Erro
+      - in: query
+        name: indicador
+        schema:
+          type: number
+        description: Indicador
+      - in: query
         name: inicio
         schema:
           type: string
           format: date
         required: true
       - in: query
-        name: projeto
+        name: meta
+        schema:
+          type: number
+        description: Meta
+      - in: query
+        name: osc
+        schema:
+          type: number
+        description: OSC do Técnico Responsável
+      - in: query
+        name: parceiro
         schema:
           type: integer
+        description: Parceiro (Organização)
+      - in: query
+        name: projeto
+        schema:
+          type: number
+        description: Projeto
+      - in: query
+        name: q
+        schema:
+          type: string
+        description: Busca por título
       - in: query
         name: status
         schema:
-          type: string
-          enum:
-          - adiada
-          - agendado
-          - cancelada
-          - concluido
-          - concluido_sem_evidencia
-          - em_andamento
-          - nao_realizada
-          - planejado
+          type: array
+          items:
+            type: string
+            enum:
+            - adiada
+            - agendado
+            - cancelada
+            - concluido
+            - concluido_sem_evidencia
+            - em_andamento
+            - nao_realizada
+            - planejado
+        description: |-
+          Status
+
+          * `planejado` - Planejada
+          * `agendado` - Agendada
+          * `em_andamento` - Em andamento
+          * `concluido` - Concluída
+          * `concluido_sem_evidencia` - Concluída sem evidência
+          * `adiada` - Adiada
+          * `nao_realizada` - Não realizada
+          * `cancelada` - Cancelada
+        explode: true
+        style: form
+      - in: query
+        name: submeta
+        schema:
+          type: number
+        description: Submeta
       - in: query
         name: tecnico_id
         schema:
-          type: integer
+          type: number
+        description: Técnico Responsável
+      - in: query
+        name: territorio_id
+        schema:
+          type: number
+        description: Território
       - in: query
         name: tipo_atividade
         schema:
           type: string
+          title: Tipo de Atividade
           enum:
           - ater
           - atividade_interna
@@ -6077,6 +6288,22 @@ paths:
           - reuniao_comunitaria
           - seminario
           - visita_tecnica
+        description: |-
+          Tipo de Atividade
+
+          * `visita_tecnica` - Visita técnica
+          * `reuniao_comunitaria` - Reunião comunitária
+          * `oficina` - Oficina
+          * `intercambio` - Intercâmbio
+          * `curso_capacitacao` - Curso/Capacitação
+          * `dia_de_campo` - Dia de campo
+          * `seminario` - Seminário
+          * `encontro` - Encontro
+          * `dia_de_partilha` - Dia de partilha
+          * `atividade_interna` - Atividade interna
+          * `pesquisa_de_campo` - Pesquisa de campo
+          * `ater` - Assistência técnica/ATER
+          * `outro` - Outro
       tags:
       - v1
       security:
@@ -7267,6 +7494,41 @@ paths:
                 items:
                   $ref: '#/components/schemas/BudgetTransaction'
           description: ''
+        '503':
+          description: Storage fora do ar ao conferir o documento de respaldo.
+  /api/v1/sgp/orcamento/remanejamentos/documento/upload-url/:
+    post:
+      operationId: v1_sgp_orcamento_remanejamentos_documento_upload_url_create
+      description: |-
+        POST .../orcamento/remanejamentos/documento/upload-url/ — URL pré-assinada para o PDF de
+        respaldo. A key devolvida vai em `documento_key` na confirmação do remanejamento.
+      tags:
+      - v1
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentoDoRemanejamentoUploadURLRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/DocumentoDoRemanejamentoUploadURLRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DocumentoDoRemanejamentoUploadURLRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadURLResposta'
+          description: ''
+        '400':
+          description: Arquivo que não é PDF ou passa de 10 MB.
+        '403':
+          description: Só UGP e Super Admin executam remanejamento.
   /api/v1/sgp/orcamento/remanejamentos/simular/:
     post:
       operationId: v1_sgp_orcamento_remanejamentos_simular_create
@@ -12144,6 +12406,12 @@ components:
           title: ID da Solicitação
           description: Referência fraca à DemandRequest que recebeu o excedente pontual
             (apps.sgd).
+        documento_url:
+          type: string
+          nullable: true
+          description: Link de leitura do documento de respaldo, válido por 5 minutos.
+            Nulo sem documento.
+          readOnly: true
         criado_em:
           type: string
           format: date-time
@@ -12154,6 +12422,7 @@ components:
       - criado_em
       - demanda_id
       - destino
+      - documento_url
       - escopo
       - escopo_display
       - id
@@ -12889,6 +13158,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/DashboardAlertaSaldo'
+        rubricas_com_orcamento:
+          type: integer
+          description: 'Linhas de orçamento do escopo com valor aprovado acima de
+            zero. Zero: sem orçamento lançado.'
         sem_movimentacao:
           $ref: '#/components/schemas/DashboardParadas'
       required:
@@ -12896,6 +13169,7 @@ components:
       - contagem_por_status
       - fila_aguardando_acao
       - perfis
+      - rubricas_com_orcamento
       - sem_movimentacao
     DashboardAlertaSaldo:
       type: object
@@ -13916,6 +14190,22 @@ components:
       - device_id
       - id
       - nome
+    DocumentoDoRemanejamentoUploadURLRequest:
+      type: object
+      properties:
+        filename:
+          type: string
+          minLength: 1
+        content_type:
+          type: string
+          minLength: 1
+        size:
+          type: integer
+          minimum: 1
+      required:
+      - content_type
+      - filename
+      - size
     DownloadURLResposta:
       type: object
       properties:
@@ -18974,6 +19264,12 @@ components:
         justificativa:
           type: string
           minLength: 1
+        documento_key:
+          type: string
+          default: ''
+          description: 'Documento de respaldo (aditivo, ata ou autorização), quando
+            o remanejamento exigir formalização: a key devolvida por `POST /sgp/orcamento/remanejamentos/documento/upload-url/`
+            depois do envio do PDF.'
       required:
       - destino_allocation
       - justificativa
@@ -19604,11 +19900,11 @@ components:
       - cancelada
       type: string
       description: |-
-        * `planejado` - Planejado
-        * `agendado` - Agendado
+        * `planejado` - Planejada
+        * `agendado` - Agendada
         * `em_andamento` - Em andamento
-        * `concluido` - Concluído
-        * `concluido_sem_evidencia` - Concluído sem evidência
+        * `concluido` - Concluída
+        * `concluido_sem_evidencia` - Concluída sem evidência
         * `adiada` - Adiada
         * `nao_realizada` - Não realizada
         * `cancelada` - Cancelada

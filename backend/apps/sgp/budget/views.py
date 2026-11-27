@@ -2,7 +2,7 @@ import logging
 
 from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, OpenApiTypes, extend_schema
 from rest_framework import generics, status, viewsets
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.pagination import LimitOffsetPagination
@@ -10,8 +10,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.core.permissions import IsAuthenticatedActiveAccess, IsSuperAdmin, IsUGP
+from apps.core.services.audit import log_audit
 from apps.core.services.permissions import user_has_role
 from apps.sgp.budget import alertas as alertas_service
+from apps.sgp.budget import documentos as documentos_service
 from apps.sgp.budget import limites as limites_service
 from apps.sgp.budget import meu_saldo as meu_saldo_service
 from apps.sgp.budget.rls import visao_total
@@ -27,6 +29,7 @@ from apps.sgp.budget.serializers import (
     BudgetPoolUpdateSerializer,
     BudgetRubricaSerializer,
     BudgetTransactionSerializer,
+    DocumentoDoRemanejamentoUploadURLSerializer,
     LinhaDoExtratoSerializer,
     MeuSaldoSerializer,
     PeriodoDosLimitesQuerySerializer,
@@ -44,6 +47,7 @@ from apps.sgp.budget.serializers import (
     SpendingLimitUpdateSerializer,
 )
 from apps.sgp.budget import services as budget_service
+from apps.sgp.serializers.common import UploadURLRespostaSerializer
 
 
 logger = logging.getLogger(__name__)
@@ -189,7 +193,10 @@ class RemanejamentoView(APIView):
 
     @extend_schema(
         request=RemanejamentoCreateSerializer,
-        responses={201: BudgetTransactionSerializer(many=True)},
+        responses={
+            201: BudgetTransactionSerializer(many=True),
+            503: OpenApiResponse(description="Storage fora do ar ao conferir o documento de respaldo."),
+        },
     )
     def post(self, request):
         if not budget_service.is_global_budget_user(request.user):
@@ -198,15 +205,49 @@ class RemanejamentoView(APIView):
         entrada = RemanejamentoCreateSerializer(data=request.data)
         entrada.is_valid(raise_exception=True)
         dados = entrada.validated_data
+        if dados["documento_key"]:
+            documentos_service.conferir_documento(dados["documento_key"])
 
         debito, credito = budget_service.remanejar_com_registro(
             origem=dados["origem_allocation"], destino=dados["destino_allocation"],
             valor=dados["valor"], usuario=request.user, justificativa=dados["justificativa"],
+            documento_key=dados["documento_key"],
         )
         return Response(
             BudgetTransactionSerializer([debito, credito], many=True).data,
             status=status.HTTP_201_CREATED,
         )
+
+
+class DocumentoDoRemanejamentoUploadURLView(APIView):
+    """POST .../orcamento/remanejamentos/documento/upload-url/ — URL pré-assinada para o PDF de
+    respaldo. A key devolvida vai em `documento_key` na confirmação do remanejamento."""
+
+    permission_classes = [IsAuthenticatedActiveAccess]
+
+    @extend_schema(
+        request=DocumentoDoRemanejamentoUploadURLSerializer,
+        responses={
+            200: UploadURLRespostaSerializer,
+            400: OpenApiResponse(description="Arquivo que não é PDF ou passa de 10 MB."),
+            403: OpenApiResponse(description="Só UGP e Super Admin executam remanejamento."),
+        },
+    )
+    def post(self, request):
+        if not budget_service.is_global_budget_user(request.user):
+            raise PermissionDenied("Só UGP/Super Admin executam remanejamento.")
+
+        entrada = DocumentoDoRemanejamentoUploadURLSerializer(data=request.data)
+        entrada.is_valid(raise_exception=True)
+        key = documentos_service.nova_chave()
+        url = documentos_service.link_de_upload(
+            key, entrada.validated_data["content_type"], entrada.validated_data["size"], request,
+        )
+        log_audit(
+            user=request.user, acao="BudgetTransfer.upload_document", modulo="sgp", entidade="BudgetTransfer",
+            entidade_id=key, valores_novos={"key": key, "size": entrada.validated_data["size"]}, request=request,
+        )
+        return Response({"url": url, "key": key, "expires_in": documentos_service.VALIDADE_DO_LINK})
 
 
 class RemanejamentoSimulacaoView(APIView):
