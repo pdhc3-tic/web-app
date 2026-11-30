@@ -47,7 +47,7 @@ def test_adt_da_pb_encontra_atividade_do_rn(client_adt_pb, municipio_rn):
 
     assert resp.status_code == 200, resp.data
     assert resp.data["results"] == [{
-        "id": atividade.pk, "titulo": "Feira em Mossoró", "status": "planejado", "status_display": "Planejado",
+        "id": atividade.pk, "titulo": "Feira em Mossoró", "status": "planejado", "status_display": "Planejada",
         "data_inicio": resp.data["results"][0]["data_inicio"], "data_fim": resp.data["results"][0]["data_fim"],
         "municipio": {
             "id": municipio_rn.pk, "nome": "Mossoró",

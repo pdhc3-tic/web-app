@@ -1,5 +1,6 @@
 from django.shortcuts import get_object_or_404
-from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema, extend_schema_view
+from django.utils import timezone
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, OpenApiTypes, extend_schema, extend_schema_view
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -25,11 +26,17 @@ from apps.sgd.serializers.remanejamento import (
     DevolverRemanejamentoSerializer,
     ParecerSerializer,
     SolicitarRecursoExtraSerializer,
+    TransferenciasExportacaoQuerySerializer,
+    TransferenciasQuerySerializer,
 )
+from apps.sgd.exceptions import RegraDeNegocio
 from apps.sgd.serializers.erros import ERRO_DE_DOMINIO
 from apps.sgd.services import contexto
 from apps.sgd.services import recurso_extra as recurso_extra_service
-from apps.sgp.models import BudgetIncreaseRequest, BudgetTransfer
+from apps.sgd.services import remanejamento as remanejamento_service
+from apps.sgp.models import BudgetIncreaseRequest
+from apps.sgp.services.exportacao import CONTENT_TYPES, Arquivo, gerar_arquivo
+from apps.sgp.views.exportacao import arquivo_response
 
 PERFIS_DA_DECISAO = {"super-admin", "ugp"}
 
@@ -56,6 +63,18 @@ def pedidos_visiveis(user):
 def _exigir_dono(pedido, user) -> None:
     if pedido.user_id != user.pk and not user_has_role(user, "super-admin"):
         raise PermissionDenied("Só o solicitante pode alterar o pedido.")
+
+
+def _filtros_do_historico(serializer_class, request) -> dict:
+    """Recusa o parâmetro que não conhece: um filtro ignorado em silêncio devolveria o
+    histórico nacional inteiro como se estivesse filtrado. `limit` e `offset` passam também
+    na exportação, que os ignora, para o link poder reaproveitar a querystring da tela."""
+    desconhecidos = sorted(set(request.query_params) - {*serializer_class().fields, "limit", "offset"})
+    if desconhecidos:
+        raise RegraDeNegocio("Parâmetro(s) não aceito(s): " + ", ".join(desconhecidos) + ".")
+    entrada = serializer_class(data=request.query_params)
+    entrada.is_valid(raise_exception=True)
+    return entrada.validated_data
 
 
 class RecursoExtraMixin:
@@ -119,6 +138,7 @@ class RemanejamentoViewSet(viewsets.ViewSet):
         "decidir": (IsUGP | IsSuperAdmin),
         # Remanejamento é da coordenação; a FGD acompanha em leitura.
         "transferencias": (IsUGP | IsSuperAdmin | IsFGD),
+        "exportar_transferencias": (IsUGP | IsSuperAdmin | IsFGD),
     }
 
     def get_permissions(self):
@@ -150,40 +170,44 @@ class RemanejamentoViewSet(viewsets.ViewSet):
         return paginador.get_paginated_response(BudgetIncreaseRequestSerializer(pagina, many=True).data)
 
     @extend_schema(
-        parameters=[
-            OpenApiParameter("demanda", OpenApiTypes.INT),
-            OpenApiParameter("escopo", OpenApiTypes.STR, enum=sorted(BudgetTransfer.Escopo.values)),
-            OpenApiParameter("rubrica", OpenApiTypes.STR, description="Slug da rubrica."),
-        ],
-        responses=BudgetTransferSerializer(many=True),
+        parameters=[TransferenciasQuerySerializer],
+        responses={200: BudgetTransferSerializer(many=True), 400: ERRO_DE_DOMINIO},
     )
     @action(detail=False, methods=["get"], url_path="transferencias")
     def transferencias(self, request):
-        """Remanejamentos efetivados: o excedente autorizado na demanda (`pontual`) e o
-        que cobriu o pool na decisão de recurso extra (`elevacao_limite`)."""
-        qs = BudgetTransfer.objects.select_related(
-            "pool_origem__estado", "pool_origem__territorio",
-            "pool_destino__estado", "pool_destino__territorio", "pool_destino__rubrica",
-            "aprovado_por",
-        )
-        demanda = request.query_params.get("demanda")
-        if demanda:
-            try:
-                qs = qs.filter(demanda_id=str(int(demanda)))
-            except ValueError:
-                raise ValidationError({"demanda": "Informe o id numérico da demanda."})
-        escopo = request.query_params.get("escopo")
-        if escopo:
-            escopos = sorted(BudgetTransfer.Escopo.values)
-            if escopo not in escopos:
-                raise ValidationError({"escopo": f"Valor inválido. Esperado um de: {escopos}."})
-            qs = qs.filter(escopo=escopo)
-        rubrica = request.query_params.get("rubrica")
-        if rubrica:
-            qs = qs.filter(pool_destino__rubrica__slug=rubrica)
+        """Remanejamentos efetivados: o excedente autorizado na demanda (`pontual`), o
+        que cobriu o pool na decisão de recurso extra (`elevacao_limite`) e o feito
+        direto pela coordenação (escopo em branco)."""
+        entrada = _filtros_do_historico(TransferenciasQuerySerializer, request)
+        qs = remanejamento_service.filtrar_transferencias(entrada)
         paginador = RemanejamentoPagination()
-        pagina = paginador.paginate_queryset(qs.order_by("-criado_em", "-id"), request)
-        return paginador.get_paginated_response(BudgetTransferSerializer(pagina, many=True).data)
+        pagina = paginador.paginate_queryset(qs, request)
+        return paginador.get_paginated_response(
+            BudgetTransferSerializer(pagina, many=True, context={"request": request}).data,
+        )
+
+    @extend_schema(
+        parameters=[TransferenciasExportacaoQuerySerializer],
+        responses={
+            (200, "text/csv"): OpenApiResponse(OpenApiTypes.BINARY, description="Arquivo CSV."),
+            (200, CONTENT_TYPES["xlsx"]): OpenApiResponse(OpenApiTypes.BINARY, description="Arquivo XLSX."),
+            400: ERRO_DE_DOMINIO,
+        },
+    )
+    @action(detail=False, methods=["get"], url_path="transferencias/exportar")
+    def exportar_transferencias(self, request):
+        """O histórico de remanejamentos com os filtros da listagem, para a prestação de contas."""
+        entrada = _filtros_do_historico(TransferenciasExportacaoQuerySerializer, request)
+        formato = entrada["formato"]
+        qs = remanejamento_service.filtrar_transferencias(entrada)
+        conteudo = gerar_arquivo(
+            remanejamento_service.COLUNAS_DA_EXPORTACAO, remanejamento_service.linhas_da_exportacao(qs),
+            formato, "Remanejamentos",
+        )
+        carimbo = timezone.localtime().strftime("%Y-%m-%d_%H-%M-%S")
+        return arquivo_response(Arquivo(
+            conteudo=conteudo, nome=f"remanejamentos_{carimbo}.{formato}", content_type=CONTENT_TYPES[formato],
+        ))
 
     def retrieve(self, request, pk=None):
         return Response(BudgetIncreaseRequestSerializer(self._pedido(request, pk)).data)

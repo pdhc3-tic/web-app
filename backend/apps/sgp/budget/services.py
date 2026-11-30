@@ -13,6 +13,7 @@ from apps.core.models import State, Territory
 from apps.core.models.user_profile import UserProfile
 from apps.core.services.permissions import user_has_role, user_states, user_territories
 from apps.core.utils import get_config
+from apps.sgp.budget.documentos import url_publica
 from apps.sgp.budget.ledger import lancar
 from apps.sgp.budget.rls import com_visao_total, visao_total
 from apps.sgp.ted import services as ted_service
@@ -734,9 +735,12 @@ def remanejar(*, origem: BudgetPool, destino: BudgetPool, valor: Decimal,
 
 @transaction.atomic
 def remanejar_com_registro(*, origem: BudgetPool, destino: BudgetPool, valor: Decimal,
-                           usuario, justificativa: str) -> tuple[BudgetTransaction, BudgetTransaction]:
+                           usuario, justificativa: str,
+                           documento_key: str = "") -> tuple[BudgetTransaction, BudgetTransaction]:
     """O remanejamento feito direto pela coordenação, sem demanda envolvida: além do ledger, fica no
-    histórico de remanejamentos, com motivo, saldos, aprovador e IP."""
+    histórico de remanejamentos, com motivo, saldos, aprovador, IP e o documento de respaldo, que
+    chega já conferido no storage."""
+
     debito, credito = remanejar(
         origem=origem, destino=destino, valor=valor, usuario=usuario, justificativa=justificativa,
     )
@@ -749,6 +753,7 @@ def remanejar_com_registro(*, origem: BudgetPool, destino: BudgetPool, valor: De
         saldo_origem_antes=debito.saldo_anterior, saldo_origem_depois=debito.saldo_posterior,
         saldo_destino_antes=credito.saldo_anterior, saldo_destino_depois=credito.saldo_posterior,
         aprovado_por=usuario, ip=debito.ip,
+        documento_key=documento_key, documento_url=url_publica(documento_key),
     )
     from apps.sgp.budget.alertas import notificar_remanejamento_efetivado
 

@@ -10,7 +10,11 @@ Ordem de lock: `SpendingLimit` → `BudgetPool` (em ordem de pk), a de
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from decimal import Decimal
+
+from django.db.models import Q, QuerySet
+from django.utils import timezone
 
 from apps.core.signals.audit import get_audit_context
 from apps.sgd.exceptions import RegraDeNegocio
@@ -18,6 +22,7 @@ from apps.sgd.services import auditoria as auditoria_service
 from apps.sgd.services import balance as balance_service
 from apps.sgd.services import notifications as notifications_service
 from apps.sgd.services import orcamento as orcamento_service
+from apps.core.models.user import User
 from apps.sgp.models import BudgetPool, BudgetTransfer
 
 ZERO = Decimal("0")
@@ -137,3 +142,95 @@ def cobrir_excedente(solicitacao, novo_valor: Decimal, *, origem: BudgetPool, ju
         demanda_id=str(solicitacao.demanda_id), solicitacao_id=str(solicitacao.pk),
     )
     return acima_do_limite, transferencia
+
+
+# ---------------------------------------------------------------------------
+# Histórico de remanejamentos: listagem e exportação
+# ---------------------------------------------------------------------------
+
+COLUNAS_DA_EXPORTACAO = (
+    ("criado_em", "Data"),
+    ("rubrica", "Rubrica"),
+    ("tipo", "Tipo"),
+    ("escopo", "Escopo"),
+    ("origem", "Origem"),
+    ("destino", "Destino"),
+    ("valor", "Valor (R$)"),
+    ("saldo_origem_antes", "Saldo da origem antes (R$)"),
+    ("saldo_origem_depois", "Saldo da origem depois (R$)"),
+    ("saldo_destino_antes", "Saldo do destino antes (R$)"),
+    ("saldo_destino_depois", "Saldo do destino depois (R$)"),
+    ("aprovado_por", "Aprovado por"),
+    ("motivo", "Motivo"),
+    ("documento", "Documento de respaldo"),
+)
+
+
+def filtrar_transferencias(filtros: dict) -> QuerySet[BudgetTransfer]:
+    """`filtros` já validados por `TransferenciasQuerySerializer`."""
+    qs = BudgetTransfer.objects.select_related(
+        "pool_origem__estado", "pool_origem__territorio",
+        "pool_destino__estado", "pool_destino__territorio", "pool_destino__rubrica",
+        "aprovado_por",
+    )
+    if (demanda := filtros.get("demanda")) is not None:
+        # `demanda_id` é texto: compara com o id normalizado ("041" → "41").
+        qs = qs.filter(demanda_id=str(demanda))
+    if escopo := filtros.get("escopo"):
+        qs = qs.filter(escopo=escopo)
+    if rubrica := filtros.get("rubrica"):
+        qs = qs.filter(pool_destino__rubrica__slug=rubrica)
+    if (territorio := filtros.get("territorio")) is not None:
+        qs = qs.filter(Q(pool_origem__territorio_id=territorio) | Q(pool_destino__territorio_id=territorio))
+    if inicio := filtros.get("periodo_inicio"):
+        qs = qs.filter(criado_em__date__gte=inicio)
+    if fim := filtros.get("periodo_fim"):
+        qs = qs.filter(criado_em__date__lte=fim)
+    if (aprovado_por := filtros.get("aprovado_por")) is not None:
+        qs = qs.filter(aprovado_por_id=aprovado_por)
+    return qs.order_by("-criado_em", "-id")
+
+
+def aprovadores() -> list[dict]:
+    """Quem já efetivou algum remanejamento, para o filtro `aprovado_por` do histórico.
+    Sem o filtro de ativo: quem já saiu continua no histórico e no filtro dele."""
+    return list(
+        User.objects.filter(remanejamentos_aprovados__isnull=False)
+        .distinct().order_by("nome", "pk").values("id", "nome")
+    )
+
+
+def _local_do_pool(pool: BudgetPool) -> str:
+    if pool.territorio_id:
+        return f"{pool.get_nivel_display()} — {pool.territorio.nome}"
+    if pool.estado_id:
+        return f"{pool.get_nivel_display()} — {pool.estado.sigla}"
+    return pool.get_nivel_display()
+
+
+# Texto que começa com um destes vira fórmula ao abrir o arquivo no Excel ou no LibreOffice.
+INICIO_DE_FORMULA = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sem_formula(texto: str) -> str:
+    return f"'{texto}" if texto.startswith(INICIO_DE_FORMULA) else texto
+
+
+def linhas_da_exportacao(transferencias: QuerySet[BudgetTransfer]) -> Iterator[dict]:
+    for transferencia in transferencias.iterator(chunk_size=500):
+        yield {
+            "criado_em": timezone.localtime(transferencia.criado_em).strftime("%Y-%m-%d %H:%M"),
+            "rubrica": transferencia.pool_destino.rubrica.nome,
+            "tipo": transferencia.get_tipo_display(),
+            "escopo": transferencia.get_escopo_display() if transferencia.escopo else "Direto da coordenação",
+            "origem": _local_do_pool(transferencia.pool_origem),
+            "destino": _local_do_pool(transferencia.pool_destino),
+            "valor": f"{transferencia.valor:.2f}",
+            "saldo_origem_antes": f"{transferencia.saldo_origem_antes:.2f}",
+            "saldo_origem_depois": f"{transferencia.saldo_origem_depois:.2f}",
+            "saldo_destino_antes": f"{transferencia.saldo_destino_antes:.2f}",
+            "saldo_destino_depois": f"{transferencia.saldo_destino_depois:.2f}",
+            "aprovado_por": _sem_formula(transferencia.aprovado_por.nome) if transferencia.aprovado_por else "",
+            "motivo": _sem_formula(transferencia.motivo),
+            "documento": transferencia.documento_url,
+        }

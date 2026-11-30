@@ -27,7 +27,13 @@ from apps.core.tests.factories import (
     UserFactory,
     MunicipalityFactory,
 )
-from apps.sgp.tests.factories import ActivityFactory
+from apps.sgp.tests.factories import (
+    ActivityFactory,
+    IndicatorFactory,
+    WorkPlanAcaoFactory,
+    WorkPlanMetaFactory,
+    WorkPlanSubmetaFactory,
+)
 from django.utils import timezone
 import datetime
 
@@ -458,3 +464,107 @@ def test_calendario_rls_adt_nao_ve_outro_territorio(
     ids = {item["id"] for item in resp.data["results"]}
     assert a_rn.pk in ids, "Atividade do próprio território deve aparecer"
     assert a_ce.pk not in ids, "Atividade de outro território não deve aparecer"
+
+
+# ===========================================================================
+# Filtros do Plano de Trabalho e os demais filtros da listagem
+# ===========================================================================
+
+@pytest.fixture
+def duas_arvores(db, municipio_rn):
+    """Duas Ações em Metas, Submetas e Indicadores diferentes, uma atividade em cada."""
+    meta_1 = WorkPlanMetaFactory(numero=1)
+    meta_2 = WorkPlanMetaFactory(numero=2)
+    acao_1 = WorkPlanAcaoFactory(
+        meta=meta_1, submeta=WorkPlanSubmetaFactory(meta=meta_1), indicador=IndicatorFactory(),
+    )
+    acao_2 = WorkPlanAcaoFactory(
+        meta=meta_2, submeta=WorkPlanSubmetaFactory(meta=meta_2), indicador=IndicatorFactory(),
+    )
+    periodo = {"data_inicio": aware_dt(2026, 8, 3, 8), "data_fim": aware_dt(2026, 8, 3, 12)}
+    return (
+        ActivityFactory(acao=acao_1, municipio=municipio_rn, **periodo),
+        ActivityFactory(acao=acao_2, municipio=municipio_rn, **periodo),
+    )
+
+
+def _ids_do_calendario(cliente, **filtros):
+    resp = cliente.get(CALENDARIO_URL, {"inicio": "2026-08-01", "fim": "2026-08-07", **filtros})
+    assert resp.status_code == status.HTTP_200_OK, resp.data
+    return {item["id"] for item in resp.data["results"]}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("filtro, caminho", [
+    ("meta", "acao.meta_id"),
+    ("submeta", "acao.submeta_id"),
+    ("indicador", "acao.indicador_id"),
+])
+def test_calendario_filtra_pelo_plano_de_trabalho(auth_ugp, duas_arvores, filtro, caminho):
+    primeira, segunda = duas_arvores
+    valor = primeira
+    for parte in caminho.split("."):
+        valor = getattr(valor, parte)
+
+    assert _ids_do_calendario(auth_ugp, **{filtro: valor}) == {primeira.pk}
+
+
+@pytest.mark.django_db
+def test_calendario_sem_filtro_do_plano_traz_as_duas_arvores(auth_ugp, duas_arvores):
+    assert _ids_do_calendario(auth_ugp) == {atividade.pk for atividade in duas_arvores}
+
+
+@pytest.mark.django_db
+def test_calendario_status_repetido_traz_a_uniao(auth_ugp, municipio_rn):
+    periodo = {"data_inicio": aware_dt(2026, 8, 3, 8), "data_fim": aware_dt(2026, 8, 3, 12)}
+    planejada = ActivityFactory(municipio=municipio_rn, status="planejado", **periodo)
+    agendada = ActivityFactory(municipio=municipio_rn, status="agendado", **periodo)
+    ActivityFactory(municipio=municipio_rn, status="cancelada", **periodo)
+
+    resp = auth_ugp.get(
+        f"{CALENDARIO_URL}?inicio=2026-08-01&fim=2026-08-07&status=planejado&status=agendado",
+    )
+
+    assert resp.status_code == status.HTTP_200_OK, resp.data
+    assert {item["id"] for item in resp.data["results"]} == {planejada.pk, agendada.pk}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("filtros", [
+    {"status": "inexistente"},
+    {"tipo_atividade": "inexistente"},
+    {"meta": "abc"},
+])
+def test_calendario_filtro_invalido_retorna_400(auth_ugp, filtros):
+    resp = auth_ugp.get(CALENDARIO_URL, {"inicio": "2026-08-01", "fim": "2026-08-07", **filtros})
+
+    assert resp.status_code == status.HTTP_400_BAD_REQUEST
+    assert set(filtros) <= set(resp.data)
+
+
+@pytest.mark.django_db
+def test_calendario_ignora_ordering_e_mantem_a_ordem_cronologica(auth_ugp, municipio_rn):
+    tarde = ActivityFactory(
+        municipio=municipio_rn, data_inicio=aware_dt(2026, 8, 5, 8), data_fim=aware_dt(2026, 8, 5, 12),
+    )
+    cedo = ActivityFactory(
+        municipio=municipio_rn, data_inicio=aware_dt(2026, 8, 2, 8), data_fim=aware_dt(2026, 8, 2, 12),
+    )
+
+    resp = auth_ugp.get(CALENDARIO_URL, {"inicio": "2026-08-01", "fim": "2026-08-07", "ordering": "-data_inicio"})
+
+    assert resp.status_code == status.HTTP_200_OK, resp.data
+    assert [item["id"] for item in resp.data["results"]] == [cedo.pk, tarde.pk]
+
+
+@pytest.mark.django_db
+def test_calendario_status_display_no_feminino(auth_ugp, municipio_rn):
+    ActivityFactory(
+        municipio=municipio_rn, status="concluido",
+        data_inicio=aware_dt(2026, 8, 3, 8), data_fim=aware_dt(2026, 8, 3, 12),
+    )
+
+    resp = auth_ugp.get(CALENDARIO_URL, {"inicio": "2026-08-01", "fim": "2026-08-07"})
+
+    assert resp.status_code == status.HTTP_200_OK, resp.data
+    assert resp.data["results"][0]["status_display"] == "Concluída"

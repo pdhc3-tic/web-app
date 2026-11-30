@@ -65,4 +65,7 @@ class DashboardSerializer(serializers.Serializer):
     fila_aguardando_acao = DashboardFilaSerializer()
     contagem_por_status = DashboardStatusSerializer(many=True)
     alertas_saldo = DashboardAlertaSaldoSerializer(many=True)
+    rubricas_com_orcamento = serializers.IntegerField(
+        help_text="Linhas de orçamento do escopo com valor aprovado acima de zero. Zero: sem orçamento lançado.",
+    )
     sem_movimentacao = DashboardParadasSerializer()

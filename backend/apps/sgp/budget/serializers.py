@@ -6,6 +6,7 @@ from rest_framework import serializers
 
 from apps.core.models import Role, State, Territory, User
 from apps.core.services.parametros import PERIODICIDADES_DO_LIMITE
+from apps.sgp.budget.documentos import erro_no_documento
 from apps.sgp.budget.ledger import efeito_no_saldo
 from apps.sgp.budget.limites import PERFIS_OPERACIONAIS
 from apps.sgp.models import BudgetAlert, BudgetPool, BudgetRubrica, BudgetTransaction, SpendingLimit, WorkPlanMeta
@@ -159,6 +160,25 @@ class RemanejamentoCreateSerializer(RemanejamentoSimulacaoSerializer):
     """O remanejamento confirmado, com a justificativa que fica no ledger."""
 
     justificativa = serializers.CharField()
+    documento_key = serializers.CharField(
+        required=False, allow_blank=True, default="",
+        help_text=(
+            "Documento de respaldo (aditivo, ata ou autorização), quando o remanejamento exigir formalização: "
+            "a key devolvida por `POST /sgp/orcamento/remanejamentos/documento/upload-url/` depois do envio do PDF."
+        ),
+    )
+
+
+class DocumentoDoRemanejamentoUploadURLSerializer(serializers.Serializer):
+    filename = serializers.CharField()
+    content_type = serializers.CharField()
+    size = serializers.IntegerField(min_value=1)
+
+    def validate(self, attrs):
+        erro = erro_no_documento(attrs["content_type"], attrs["size"])
+        if erro:
+            raise serializers.ValidationError({erro.campo: erro.mensagem})
+        return attrs
 
 
 FAIXAS_DO_SEMAFORO = ["verde", "amarelo", "vermelho"]

@@ -5,6 +5,7 @@ from .views import (
     BudgetPainelView,
     BudgetPoolViewSet,
     BudgetRubricaListView,
+    DocumentoDoRemanejamentoUploadURLView,
     MeuExtratoView,
     MeuSaldoView,
     RemanejamentoSimulacaoView,
@@ -74,6 +75,11 @@ urlpatterns = [
         "sgp/orcamento/remanejamentos/",
         RemanejamentoView.as_view(),
         name="budget-remanejamentos",
+    ),
+    path(
+        "sgp/orcamento/remanejamentos/documento/upload-url/",
+        DocumentoDoRemanejamentoUploadURLView.as_view(),
+        name="budget-remanejamentos-documento-upload-url",
     ),
     path(
         "sgp/orcamento/remanejamentos/simular/",

@@ -1,6 +1,11 @@
+from functools import cached_property
+
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
-from apps.sgp.models import BudgetIncreaseRequest, BudgetPool, BudgetRubrica, BudgetTransfer
+from apps.core.storage import get_storage
+from apps.sgp.budget.documentos import link_de_leitura
+from apps.sgp.models import BudgetIncreaseRequest, BudgetPool, BudgetRubrica, BudgetTransfer, ExportJob
 from apps.sgd.services.recurso_extra import DECISOES
 
 # Nome fixo no schema (`DecisaoRecursoExtraEnum`, em `ENUM_NAME_OVERRIDES`).
@@ -100,12 +105,54 @@ class BudgetTransferSerializer(serializers.ModelSerializer):
     escopo_display = serializers.CharField(source="get_escopo_display", read_only=True)
     aprovado_por_nome = serializers.CharField(source="aprovado_por.nome", read_only=True, allow_null=True)
     pedido = serializers.IntegerField(source="increase_request_id", read_only=True, allow_null=True)
+    documento_url = serializers.SerializerMethodField()
 
     class Meta:
         model = BudgetTransfer
         fields = [
             "id", "tipo", "escopo", "escopo_display", "origem", "destino", "rubrica", "valor", "motivo",
             "saldo_origem_antes", "saldo_origem_depois", "saldo_destino_antes", "saldo_destino_depois",
-            "aprovado_por", "aprovado_por_nome", "pedido", "demanda_id", "solicitacao_id", "criado_em",
+            "aprovado_por", "aprovado_por_nome", "pedido", "demanda_id", "solicitacao_id", "documento_url",
+            "criado_em",
         ]
         read_only_fields = fields
+
+    @cached_property
+    def _storage(self):
+        # Numa listagem o serializer filho é um só: o storage é criado uma vez por resposta.
+        return get_storage()
+
+    @extend_schema_field(serializers.CharField(
+        allow_null=True,
+        help_text="Link de leitura do documento de respaldo, válido por 5 minutos. Nulo sem documento.",
+    ))
+    def get_documento_url(self, obj):
+        if not obj.documento_key:
+            return None
+        return link_de_leitura(obj.documento_key, self.context.get("request"), self._storage)
+
+
+class TransferenciasQuerySerializer(serializers.Serializer):
+    demanda = serializers.IntegerField(
+        required=False, error_messages={"invalid": "Informe o id numérico da demanda."},
+    )
+    escopo = serializers.ChoiceField(choices=sorted(BudgetTransfer.Escopo.values), required=False)
+    rubrica = serializers.SlugField(required=False, help_text="Slug da rubrica.")
+    territorio = serializers.IntegerField(
+        required=False, help_text="Id do território da origem ou do destino.",
+    )
+    periodo_inicio = serializers.DateField(required=False, help_text="Efetivados a partir desta data.")
+    periodo_fim = serializers.DateField(required=False, help_text="Efetivados até esta data, inclusive.")
+    aprovado_por = serializers.IntegerField(required=False, help_text="Id de quem efetivou.")
+
+    def validate(self, attrs):
+        inicio, fim = attrs.get("periodo_inicio"), attrs.get("periodo_fim")
+        if inicio and fim and fim < inicio:
+            raise serializers.ValidationError({"periodo_fim": "Deve ser igual ou posterior a `periodo_inicio`."})
+        return attrs
+
+
+class TransferenciasExportacaoQuerySerializer(TransferenciasQuerySerializer):
+    formato = serializers.ChoiceField(
+        choices=sorted(ExportJob.Formato.values), default=ExportJob.Formato.CSV, required=False,
+    )

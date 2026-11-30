@@ -19,7 +19,6 @@ from apps.core.permissions import IsAuthenticatedActiveAccess
 from apps.core.utils import get_config
 from apps.sgp.filters import ActivityFilter
 from apps.sgp.models import Activity, ActivityDocument, ActivityPhoto, ExportJob, UFPA
-from apps.sgp.models.activity import STATUS_CHOICES, TIPO_ATIVIDADE_CHOICES
 from apps.sgp.pagination import ActivityPagination
 from apps.sgp.serializers import (
     ActivityCalendarioSerializer,
@@ -263,15 +262,10 @@ class ActivityViewSet(ActivityPhotoMixin, ActivityDocumentMixin, viewsets.ModelV
     # ── Endpoint de Calendário ────────────────────────────────────────────
 
     @extend_schema(
-        filters=False,
+        filters=True,
         parameters=[
             OpenApiParameter("inicio", OpenApiTypes.DATE, required=True),
             OpenApiParameter("fim", OpenApiTypes.DATE, required=True, description="Até 90 dias após `inicio`."),
-            OpenApiParameter("tecnico_id", OpenApiTypes.INT),
-            OpenApiParameter("projeto", OpenApiTypes.INT),
-            OpenApiParameter("acao", OpenApiTypes.INT),
-            OpenApiParameter("tipo_atividade", OpenApiTypes.STR, enum=[valor for valor, _ in TIPO_ATIVIDADE_CHOICES]),
-            OpenApiParameter("status", OpenApiTypes.STR, enum=[valor for valor, _ in STATUS_CHOICES]),
         ],
         responses=inline_serializer(
             "ActivityCalendarioResposta",
@@ -283,7 +277,8 @@ class ActivityViewSet(ActivityPhotoMixin, ActivityDocumentMixin, viewsets.ModelV
             },
         ),
     )
-    @action(detail=False, methods=["get"], url_path="calendario")
+    # Só o filterset: a ordem do calendário é fixa, e `?ordering=` não se aplica.
+    @action(detail=False, methods=["get"], url_path="calendario", filter_backends=[DjangoFilterBackend])
     def calendario(self, request):
         """
         GET /api/v1/sgp/atividades/calendario/?inicio=YYYY-MM-DD&fim=YYYY-MM-DD
@@ -292,8 +287,7 @@ class ActivityViewSet(ActivityPhotoMixin, ActivityDocumentMixin, viewsets.ModelV
         (data_inicio, data_fim) intersecciona com o período solicitado.
         Máximo de 90 dias entre inicio e fim (retorna 400 se excedido).
 
-        Filtros opcionais via querystring:
-            tecnico_id, projeto, acao, tipo_atividade, status
+        Aceita os mesmos filtros da listagem (`ActivityFilter`).
         """
         from datetime import date, datetime, time
         from django.utils import timezone
@@ -373,23 +367,7 @@ class ActivityViewSet(ActivityPhotoMixin, ActivityDocumentMixin, viewsets.ModelV
         #   data_inicio <= fim  AND  data_fim >= inicio
         qs = qs.filter(data_inicio__lte=fim_dt, data_fim__gte=inicio_dt)
 
-        # ── Filtros opcionais ──────────────────────────────────────────────────
-        qp = request.query_params
-
-        if tecnico_id := qp.get("tecnico_id"):
-            qs = qs.filter(tecnico_responsavel_id=tecnico_id)
-
-        if projeto := qp.get("projeto"):
-            qs = qs.filter(acao__meta__projeto_id=projeto)
-
-        if acao_id := qp.get("acao"):
-            qs = qs.filter(acao_id=acao_id)
-
-        if tipo_atividade := qp.get("tipo_atividade"):
-            qs = qs.filter(tipo_atividade=tipo_atividade)
-
-        if status_filter := qp.get("status"):
-            qs = qs.filter(status=status_filter)
+        qs = self.filter_queryset(qs)
 
         # ── Serialização sem paginação ───────────────────────────────────────────
         qs = qs.order_by("data_inicio", "data_fim")
