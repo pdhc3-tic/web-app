@@ -28,6 +28,9 @@ jobs:
   test:
     name: Testes do backend
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: read # a trava compara com o último deploy bem-sucedido em produção
     outputs:
       destrutiva: ${{ steps.guard.outputs.destrutiva }}
     services:
@@ -90,10 +93,24 @@ jobs:
       - name: Executar pytest
         run: docker run --rm --network host --env-file ci.env pdhc-backend-test pytest -v
 
+      # Base = sha do último deploy com sucesso no environment production. O push anterior não serve: um push
+      # barrado (ou um deploy que falhou) teria a migration dele aplicada junto com o push seguinte, sem aviso.
+      # Sem deploy anterior, usa o before do push.
       - name: Procurar migration destrutiva
         id: guard
         if: github.event_name == 'push'
-        run: .github/scripts/migracoes-destrutivas.sh "${{ github.event.before }}" "$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=""
+          while read -r id sha; do
+            estado=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses?per_page=1" --jq '.[0].state // ""')
+            if [ "$estado" = success ]; then base=$sha; break; fi
+          done < <(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=production&per_page=30" --jq '.[] | "\(.id) \(.sha)"')
+          echo "base da comparação: ${base:-$BEFORE} ($([ -n "$base" ] && echo "último deploy ok" || echo "before do push"))"
+          .github/scripts/migracoes-destrutivas.sh "${base:-$BEFORE}" "$GITHUB_SHA"
 
   build-push:
     name: Imagens no GHCR
